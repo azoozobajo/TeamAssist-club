@@ -1,0 +1,331 @@
+import React, { useEffect, useState, useCallback } from 'react'
+import {
+  Users, Search, Shield, ShieldCheck, UserX,
+  RefreshCw, AlertCircle, CheckCircle, Mail, Briefcase, UserPlus, MessageCircle
+} from 'lucide-react'
+import { adminService, clubPositionService, clubStaffService, clubInviteService } from '../../services'
+import { useAuth } from '../../contexts/AuthContext'
+import { ROLE_LABELS } from '../../utils/helpers'
+import { openWhatsAppInvite } from '../../utils/whatsapp'
+import { Modal, FormField, Spinner } from '../../components/ui'
+
+const ROLE_COLOR: Record<string, string> = {
+  owner: 'bg-purple-700 text-purple-100',
+  head_coach: 'bg-blue-700 text-blue-100',
+  assistant_coach: 'bg-blue-600 text-blue-100',
+  player: 'bg-emerald-700 text-emerald-100',
+  administrator: 'bg-orange-700 text-orange-100',
+  media: 'bg-pink-700 text-pink-100',
+  medical: 'bg-red-700 text-red-100',
+  parent: 'bg-yellow-700 text-yellow-100',
+  guest: 'bg-slate-600 text-slate-200',
+}
+
+export default function AdminUsersPage() {
+  const { user: me } = useAuth()
+  const [users, setUsers] = useState<any[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [offset, setOffset] = useState(0)
+  const [togglingId, setTogglingId] = useState<string | null>(null)
+  const [successMsg, setSuccessMsg] = useState('')
+  const LIMIT = 50
+
+  // Club positions / staff
+  const [positions, setPositions] = useState<any[]>([])
+  const [staffByUser, setStaffByUser] = useState<Record<string, any>>({})
+  const [grantTarget, setGrantTarget] = useState<any>(null)
+  const [grantPosition, setGrantPosition] = useState('')
+  const [granting, setGranting] = useState(false)
+
+  // Add user (club invite)
+  const [showAddUser, setShowAddUser] = useState(false)
+  const [addForm, setAddForm] = useState({ email: '', full_name: '', phone: '' })
+  const [adding, setAdding] = useState(false)
+
+  useEffect(() => {
+    clubPositionService.list().then(setPositions)
+    clubStaffService.listAll().then(list => {
+      const map: Record<string, any> = {}
+      list.forEach((s: any) => { map[s.user_id] = s })
+      setStaffByUser(map)
+    })
+  }, [])
+
+  // debounce search
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search), 400)
+    return () => clearTimeout(t)
+  }, [search])
+
+  const load = useCallback(async () => {
+    setLoading(true); setError('')
+    try {
+      const data = await adminService.getUsers(LIMIT, offset, debouncedSearch)
+      setUsers(data)
+    } catch (e: any) {
+      setError(e.message || 'خطأ في تحميل المستخدمين')
+    } finally {
+      setLoading(false)
+    }
+  }, [offset, debouncedSearch])
+
+  useEffect(() => { load() }, [load])
+
+  async function toggleAdmin(userId: string, current: boolean) {
+    if (userId === me?.id) return // can't demote self
+    setTogglingId(userId)
+    try {
+      await adminService.setPlatformAdmin(userId, !current)
+      setUsers(prev => prev.map(u => u.id === userId ? { ...u, is_platform_admin: !current } : u))
+      setSuccessMsg(current ? 'تم إلغاء صلاحية الأدمن' : 'تم منح صلاحية الأدمن')
+      setTimeout(() => setSuccessMsg(''), 2500)
+    } catch {}
+    setTogglingId(null)
+  }
+
+  async function grantPositionSubmit() {
+    if (!grantTarget || !grantPosition) return
+    setGranting(true)
+    await clubStaffService.grant(grantTarget.id, grantPosition, me!.id)
+    const updated = await clubStaffService.listAll()
+    const map: Record<string, any> = {}
+    updated.forEach((s: any) => { map[s.user_id] = s })
+    setStaffByUser(map)
+    setGranting(false); setGrantTarget(null); setGrantPosition('')
+    setSuccessMsg('تم منح المنصب بنجاح')
+    setTimeout(() => setSuccessMsg(''), 2500)
+  }
+
+  async function addUserSubmit() {
+    if (!addForm.email.trim() || !addForm.full_name.trim() || !addForm.phone.trim() || !me) return
+    setAdding(true)
+    const { token, error } = await clubInviteService.create(
+      { email: addForm.email, full_name: addForm.full_name, phone: addForm.phone }, me.id
+    )
+    if (!error && token) {
+      const link = `${window.location.origin}/club-register?token=${token}`
+      const message = `مرحباً ${addForm.full_name}، تمت دعوتك للانضمام إلى النادي.\nاضغط على الرابط التالي لإكمال التسجيل:\n${link}`
+      openWhatsAppInvite(addForm.phone, message)
+      setSuccessMsg('تم إنشاء الدعوة وفتح واتساب')
+      setTimeout(() => setSuccessMsg(''), 2500)
+    }
+    setAdding(false); setShowAddUser(false); setAddForm({ email: '', full_name: '', phone: '' })
+  }
+
+  return (
+    <div className="space-y-5" dir="rtl">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-4 flex-wrap">
+        <div>
+          <h1 className="text-2xl font-extrabold text-white">المستخدمون</h1>
+          <p className="text-slate-400 text-sm">{users.length} مستخدم محمّل</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button onClick={() => setShowAddUser(true)} className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm transition-all">
+            <UserPlus size={15}/> إضافة مستخدم
+          </button>
+          <button onClick={load} className="flex items-center gap-2 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-xl text-sm transition-all">
+            <RefreshCw size={15}/> تحديث
+          </button>
+        </div>
+      </div>
+
+      {/* Search */}
+      <div className="relative">
+        <Search size={15} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500"/>
+        <input value={search} onChange={e => setSearch(e.target.value)}
+          placeholder="ابحث بالاسم أو البريد الإلكتروني..."
+          className="w-full bg-slate-800 border border-slate-700 rounded-xl pr-9 pl-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"/>
+      </div>
+
+      {/* Success toast */}
+      {successMsg && (
+        <div className="bg-emerald-900/40 border border-emerald-700 rounded-xl p-3 flex items-center gap-2 text-emerald-300 text-sm">
+          <CheckCircle size={16}/> {successMsg}
+        </div>
+      )}
+
+      {error && (
+        <div className="bg-red-900/30 border border-red-700 rounded-xl p-4 text-red-300 flex items-center gap-2">
+          <AlertCircle size={16}/> {error}
+        </div>
+      )}
+
+      {/* Admin hint */}
+      <div className="bg-slate-800/60 border border-slate-700 rounded-xl px-4 py-3 text-xs text-slate-400 flex items-start gap-2">
+        <Shield size={14} className="text-emerald-400 flex-shrink-0 mt-0.5"/>
+        <span>المستخدمون مع شارة <span className="text-emerald-400 font-bold">أدمن النادي</span> لديهم وصول كامل لهذه لوحة الإدارة. فقط منح صلاحية أدمن النادي لأشخاص موثوقين.</span>
+      </div>
+
+      {/* Table */}
+      <div className="bg-slate-800 rounded-2xl border border-slate-700 overflow-hidden">
+        {loading ? (
+          <div className="flex items-center justify-center h-48">
+            <div className="animate-spin w-8 h-8 border-4 border-emerald-400 border-t-transparent rounded-full"/>
+          </div>
+        ) : users.length === 0 ? (
+          <div className="text-center py-16 text-slate-500">
+            <Users size={40} className="mx-auto mb-3 opacity-30"/>
+            <p>لا توجد نتائج</p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-900 border-b border-slate-700">
+                <tr>
+                  <th className="text-right text-slate-400 font-semibold px-4 py-3">المستخدم</th>
+                  <th className="text-right text-slate-400 font-semibold px-4 py-3 hidden md:table-cell">البريد</th>
+                  <th className="text-right text-slate-400 font-semibold px-4 py-3">الفرق</th>
+                  <th className="text-right text-slate-400 font-semibold px-4 py-3">الأدوار</th>
+                  <th className="text-right text-slate-400 font-semibold px-4 py-3 hidden lg:table-cell">انضم</th>
+                  <th className="text-right text-slate-400 font-semibold px-4 py-3">المنصب</th>
+                  <th className="text-right text-slate-400 font-semibold px-4 py-3">الصلاحية</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-700">
+                {users.map(u => (
+                  <tr key={u.id} className="hover:bg-slate-700/30 transition-colors">
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2.5">
+                        {u.avatar_url ? (
+                          <img src={u.avatar_url} className="w-8 h-8 rounded-full object-cover flex-shrink-0" alt=""/>
+                        ) : (
+                          <div className="w-8 h-8 rounded-full bg-slate-700 flex items-center justify-center text-slate-300 text-xs font-bold flex-shrink-0">
+                            {u.full_name?.[0] ?? '?'}
+                          </div>
+                        )}
+                        <div>
+                          <div className="text-white font-semibold text-sm">
+                            {u.full_name || 'بدون اسم'}
+                            {u.is_platform_admin && (
+                              <span className="mr-2 text-[10px] bg-emerald-700 text-emerald-100 px-1.5 py-0.5 rounded-full font-bold">أدمن النادي</span>
+                            )}
+                          </div>
+                          {u.phone && <div className="text-slate-500 text-xs">{u.phone}</div>}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 hidden md:table-cell">
+                      <div className="flex items-center gap-1.5 text-slate-400 text-xs">
+                        <Mail size={12}/>
+                        <span className="truncate max-w-[180px]">{u.email || '—'}</span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="text-slate-300 font-semibold">{u.team_count ?? 0}</span>
+                      <span className="text-slate-500 text-xs mr-1">فريق</span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap gap-1">
+                        {(u.roles ?? []).length === 0 ? (
+                          <span className="text-slate-600 text-xs">بدون أدوار</span>
+                        ) : (u.roles as string[]).slice(0, 3).map((r: string) => (
+                          <span key={r} className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${ROLE_COLOR[r] ?? 'bg-slate-600 text-slate-200'}`}>
+                            {ROLE_LABELS[r] ?? r}
+                          </span>
+                        ))}
+                        {(u.roles ?? []).length > 3 && (
+                          <span className="text-xs text-slate-500">+{u.roles.length - 3}</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 hidden lg:table-cell text-slate-400 text-xs">
+                      {u.created_at ? new Date(u.created_at).toLocaleDateString('ar-SA') : '—'}
+                    </td>
+                    <td className="px-4 py-3">
+                      {staffByUser[u.id] ? (
+                        <span className="text-xs font-bold px-2 py-1 rounded-full bg-purple-900/40 text-purple-300">
+                          {staffByUser[u.id].position?.label || staffByUser[u.id].position_key}
+                        </span>
+                      ) : (
+                        <button onClick={() => { setGrantTarget(u); setGrantPosition('') }}
+                          className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-slate-700 text-slate-300 hover:bg-slate-600 transition-all">
+                          <Briefcase size={12}/> منح منصب
+                        </button>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      {u.id === me?.id ? (
+                        <span className="text-emerald-400 text-xs font-bold">أنت</span>
+                      ) : (
+                        <button
+                          onClick={() => toggleAdmin(u.id, u.is_platform_admin)}
+                          disabled={togglingId === u.id}
+                          title={u.is_platform_admin ? 'إلغاء صلاحية الأدمن' : 'منح صلاحية الأدمن'}
+                          className={`flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg font-semibold transition-all ${
+                            u.is_platform_admin
+                              ? 'bg-red-900/40 hover:bg-red-900/70 text-red-400'
+                              : 'bg-emerald-900/30 hover:bg-emerald-900/60 text-emerald-400'
+                          } disabled:opacity-50`}>
+                          {u.is_platform_admin ? <UserX size={13}/> : <ShieldCheck size={13}/>}
+                          {u.is_platform_admin ? 'إلغاء أدمن' : 'منح أدمن'}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Pagination hint */}
+      {users.length === LIMIT && (
+        <div className="text-center">
+          <button onClick={() => setOffset(o => o + LIMIT)}
+            className="px-5 py-2 bg-slate-700 hover:bg-slate-600 text-white text-sm rounded-xl transition-all">
+            تحميل المزيد
+          </button>
+        </div>
+      )}
+
+      {/* Grant position modal */}
+      <Modal open={!!grantTarget} onClose={() => setGrantTarget(null)} title={`منح منصب — ${grantTarget?.full_name}`}>
+        <FormField label="المنصب">
+          <select className="form-input" value={grantPosition} onChange={e => setGrantPosition(e.target.value)}>
+            <option value="">— اختر منصباً —</option>
+            {positions.filter(p => p.is_active).map(p => (
+              <option key={p.key} value={p.key}>{p.label}</option>
+            ))}
+          </select>
+        </FormField>
+        <div className="flex gap-2 justify-end mt-4">
+          <button className="btn btn-ghost" onClick={() => setGrantTarget(null)}>إلغاء</button>
+          <button className="btn btn-primary" onClick={grantPositionSubmit} disabled={!grantPosition || granting}>
+            {granting ? <Spinner size="sm"/> : 'منح المنصب'}
+          </button>
+        </div>
+      </Modal>
+
+      {/* Add user (club invite) modal */}
+      <Modal open={showAddUser} onClose={() => setShowAddUser(false)} title="إضافة مستخدم جديد">
+        <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 mb-4 text-xs text-blue-700">
+          سيُفتح واتساب تلقائياً برسالة جاهزة تحتوي رابط التسجيل — اضغط إرسال داخل واتساب.
+        </div>
+        <FormField label="الاسم الكامل" required>
+          <input className="form-input" value={addForm.full_name}
+            onChange={e => setAddForm(p => ({ ...p, full_name: e.target.value }))} placeholder="محمد علي"/>
+        </FormField>
+        <FormField label="البريد الإلكتروني" required>
+          <input className="form-input" type="email" value={addForm.email}
+            onChange={e => setAddForm(p => ({ ...p, email: e.target.value }))} placeholder="example@email.com" dir="ltr"/>
+        </FormField>
+        <FormField label="رقم الجوال" required>
+          <input className="form-input" value={addForm.phone}
+            onChange={e => setAddForm(p => ({ ...p, phone: e.target.value }))} placeholder="05XXXXXXXX" dir="ltr"/>
+        </FormField>
+        <div className="flex gap-2 justify-end mt-4">
+          <button className="btn btn-ghost" onClick={() => setShowAddUser(false)}>إلغاء</button>
+          <button className="btn btn-primary gap-1.5" onClick={addUserSubmit}
+            disabled={adding || !addForm.email.trim() || !addForm.full_name.trim() || !addForm.phone.trim()}>
+            {adding ? <Spinner size="sm"/> : <><MessageCircle size={14}/> إنشاء وإرسال واتساب</>}
+          </button>
+        </div>
+      </Modal>
+    </div>
+  )
+}
